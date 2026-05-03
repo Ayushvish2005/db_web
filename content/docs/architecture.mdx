@@ -1,0 +1,235 @@
+---
+title: Architecture
+description: Deep dive into DbSync's shared-nothing architecture and io_uring event loop
+---
+
+# Architecture
+
+DbSync achieves its performance through a carefully designed **Shared-Nothing Architecture** that eliminates lock contention and maximizes CPU cache efficiency.
+
+## Core Design Principles
+
+<Cards>
+  <Card title="Shared-Nothing" icon="cpu">
+    Each reactor thread owns its data partition exclusively. No memory is shared between threads.
+  </Card>
+  <Card title="Lock-Free Hot Path" icon="zap">
+    Zero mutexes or atomics in the request processing path.
+  </Card>
+  <Card title="io_uring Native" icon="refresh-cw">
+    Kernel-level async I/O with submission/completion queues.
+  </Card>
+  <Card title="Cache-Optimized" icon="database">
+    Physical core affinity keeps data in L1/L2 cache.
+  </Card>
+</Cards>
+
+## System Overview
+
+```
+                    ┌─────────────────────────────────────────────┐
+                    │              Client Connections             │
+                    └────────────────────┬────────────────────────┘
+                                         │
+                    ┌────────────────────▼────────────────────────┐
+                    │          SO_REUSEPORT Load Balancer         │
+                    └────────────────────┬────────────────────────┘
+                                         │
+          ┌──────────────────────────────┼──────────────────────────────┐
+          │                              │                              │
+    ┌─────▼─────┐                  ┌─────▼─────┐                  ┌─────▼─────┐
+    │ Reactor 0 │                  │ Reactor 1 │                  │ Reactor N │
+    │ (Core 0)  │◄────────────────►│ (Core 2)  │◄────────────────►│ (Core N)  │
+    ├───────────┤    ITC Queue     ├───────────┤    ITC Queue     ├───────────┤
+    │ io_uring  │                  │ io_uring  │                  │ io_uring  │
+    │   Ring    │                  │   Ring    │                  │   Ring    │
+    ├───────────┤                  ├───────────┤                  ├───────────┤
+    │  Engine   │                  │  Engine   │                  │  Engine   │
+    │ Shards    │                  │ Shards    │                  │ Shards    │
+    │  0-511    │                  │ 512-1023  │                  │ N*512...  │
+    └───────────┘                  └───────────┘                  └───────────┘
+```
+
+## Component Deep Dive
+
+### Reactor Threads
+
+Each reactor is a fully independent event loop pinned to a **physical CPU core** (skipping hyper-threaded siblings):
+
+```cpp
+void run_reactor(int reactor_id, int physical_core_id) {
+    // Pin to physical core for cache locality
+    cpu_set_t cpuset;
+    CPU_ZERO(&cpuset);
+    CPU_SET(physical_core_id, &cpuset);
+    pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &cpuset);
+    
+    // Each reactor owns its partition of the keyspace
+    DbSyncEngine engine(512, reactor_id, g_num_reactors);
+    
+    // Private io_uring ring
+    struct io_uring ring;
+    io_uring_queue_init(QUEUE_DEPTH, &ring, 0);
+    
+    // Event loop...
+}
+```
+
+### Key Ownership Model
+
+Keys are deterministically mapped to reactors using **FNV-1a hashing**:
+
+```cpp
+// FNV-1a hash for fast key ownership determination
+static constexpr uint64_t fnv1a_hash(std::string_view key) {
+    uint64_t hash = 14695981039346656037ULL;
+    for (char c : key) {
+        hash ^= static_cast<uint64_t>(c);
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+// Fast ownership check - no locks needed
+int fast_owner(std::string_view key) const {
+    int global_shard = fnv1a_hash(key) % total_shards;
+    return global_shard / shards_per_reactor;
+}
+
+bool owns_key(std::string_view key) const {
+    int global_shard = get_global_shard_index(key);
+    return global_shard >= shard_start && global_shard < shard_end;
+}
+```
+
+### Inter-Thread Communication (ITC)
+
+When a request arrives for a key owned by another reactor, DbSync uses **lock-free concurrent queues** for message passing:
+
+```cpp
+struct alignas(64) ITCMessage {
+    enum class Type : uint8_t {
+        GET_REQ,   // Request to get a key
+        SET_REQ,   // Request to set a key
+        DEL_REQ,   // Request to delete a key
+        RESP       // Response from owner
+    };
+    
+    Type type;
+    int sender_reactor;
+    int conn_fd;
+    int pipeline_idx;
+    char key[128];
+    char value[384];
+    uint64_t ttl_ms;
+    bool found;
+};
+```
+
+**The "Hop" Pattern:**
+
+1. Reactor A receives `SET foo bar`
+2. Reactor A calculates: `fast_owner("foo") = Reactor B`
+3. Reactor A enqueues `ITCMessage` to Reactor B's inbox
+4. Reactor A signals Reactor B via `eventfd`
+5. Reactor B processes locally, sends response back
+6. Reactor A completes the client response
+
+### io_uring Event Loop
+
+DbSync uses `io_uring` for all I/O operations, enabling true asynchronous processing:
+
+```cpp
+// Single submission handles:
+// - Client accept()
+// - Client read()
+// - Client write()
+// - AOF persistence
+// - ITC event signaling
+
+while (true) {
+    // Process ITC inbox first (no syscall)
+    while (g_itc.pop(reactor_id, msg)) {
+        handle_itc_message(msg);
+    }
+    
+    // Wait for io_uring completions
+    io_uring_wait_cqe(&ring, &cqe);
+    
+    // Process completion
+    Connection* conn = io_uring_cqe_get_data(cqe);
+    switch (conn->type) {
+        case OpType::ACCEPT: handle_accept(conn); break;
+        case OpType::READ:   handle_read(conn);   break;
+        case OpType::WRITE:  handle_write(conn);  break;
+        case OpType::ITC_EVENT: drain_itc();      break;
+    }
+}
+```
+
+## Memory Model
+
+### Connection Pool
+
+Each reactor maintains a pre-allocated connection pool to avoid `malloc` contention:
+
+```cpp
+class ConnectionPool {
+    std::vector<Connection> pool;
+    std::stack<int> free_indices;
+    
+public:
+    Connection* acquire();  // O(1)
+    void release(Connection* conn);  // O(1)
+};
+```
+
+### Data Storage
+
+Each shard uses **Abseil's `flat_hash_map`** for optimal performance:
+
+```cpp
+struct Shard {
+    absl::flat_hash_map<std::string, ValueEntry> data;
+};
+
+struct ValueEntry {
+    std::string data;
+    uint64_t expires_at;  // TTL timestamp in ms
+};
+```
+
+## Persistence
+
+DbSync uses **Append-Only File (AOF)** persistence with per-reactor files:
+
+```
+appendonly_0.aof  // Reactor 0's writes
+appendonly_1.aof  // Reactor 1's writes
+...
+```
+
+Recovery happens at startup:
+
+```cpp
+void recover_from_aof() {
+    // Parse RESP commands from file
+    // Replay SET commands to rebuild state
+    // Skip expired keys automatically
+}
+```
+
+## Phase Evolution
+
+| Phase | Architecture | Key Innovation | Result |
+|-------|-------------|----------------|--------|
+| 1-2 | Synchronous | Basic protocol | 18-73 RPS |
+| 3 | io_uring | Async I/O | 200K RPS |
+| 4 | Multi-Reactor | Horizontal scaling | 265K RPS |
+| 5 | Zero-Alloc | Connection pooling | 332K RPS |
+| 6 | Shared-Nothing | Lock-free partitions | 3.9M RPS |
+| 7 | Distributed Steering | ITC request hopping | 394K RPS* |
+
+<Callout type="info">
+*Phase 7 throughput measured with full cross-core consistency under `memtier_benchmark`. Phase 6 numbers reflect isolated local shards.
+</Callout>

@@ -1,0 +1,133 @@
+---
+title: Getting Started
+description: Quick start guide to install, build, and run DbSync
+---
+
+# Getting Started with DbSync
+
+DbSync is an ultra-high-performance, sharded key-value store built in **C++20** using **Linux io_uring**. This guide will help you get up and running in minutes.
+
+## Prerequisites
+
+- **Linux kernel 5.6+** (required for io_uring)
+- **C++20 compatible compiler** (g++ 10+ or clang++ 11+)
+- **liburing** - Linux io_uring library
+- **Abseil** - Google's C++ library
+
+### Install Dependencies
+
+<Tabs>
+<Tab title="Ubuntu/Debian">
+```bash
+sudo apt-get update
+sudo apt-get install -y build-essential liburing-dev libabsl-dev
+```
+</Tab>
+<Tab title="Fedora/RHEL">
+```bash
+sudo dnf install -y gcc-c++ liburing-devel abseil-cpp-devel
+```
+</Tab>
+<Tab title="Arch Linux">
+```bash
+sudo pacman -S base-devel liburing abseil-cpp
+```
+</Tab>
+</Tabs>
+
+## Building DbSync
+
+Clone the repository and compile with maximum optimization:
+
+```bash
+git clone https://gitlab.com/Ayush-Vish/dbsync.git
+cd dbsync
+
+# Compile with O3 optimization
+g++ -std=c++20 -O3 src/main.cpp -o DbSync -luring -pthread \
+    -labsl_base -labsl_hash -labsl_raw_hash_set
+```
+
+## Running the Server
+
+```bash
+./DbSync
+```
+
+You should see the DbSync banner indicating the server is ready:
+
+```
+██████╗ ██████╗ ███████╗██╗   ██╗███╗   ██╗ ██████╗
+██╔══██╗██╔══██╗██╔════╝╚██╗ ██╔╝████╗  ██║██╔════╝
+██║  ██║██████╔╝███████╗ ╚████╔╝ ██╔██╗ ██║██║     
+██║  ██║██╔══██╗╚════██║  ╚██╔╝  ██║╚██╗██║██║     
+██████╔╝██████╔╝███████║   ██║   ██║ ╚████║╚██████╗
+╚═════╝ ╚═════╝ ╚══════╝   ╚═╝   ╚═╝  ╚═══╝ ╚═════╝
+
+DbSync Key-Value Engine
+────────────────────────────────────────────
+🚀 Architecture   : Shared-Nothing Reactor
+⚡ IO Engine      : io_uring (SQPOLL-ready)
+🧠 Sharding       : Consistent Hash Partitioning
+📡 ITC Transport  : Lock-Free Concurrent Queues
+💾 Persistence    : Append-Only File (AOF)
+🧹 Janitor        : Active Expiry Sampling
+────────────────────────────────────────────
+Status: READY  |  Listening on port 6379
+```
+
+## Connecting to DbSync
+
+DbSync is wire-compatible with Redis. Use any Redis client:
+
+<Tabs>
+<Tab title="redis-cli">
+```bash
+redis-cli -p 6379
+127.0.0.1:6379> SET mykey "Hello DbSync"
+OK
+127.0.0.1:6379> GET mykey
+"Hello DbSync"
+```
+</Tab>
+<Tab title="Python">
+```python
+import redis
+
+r = redis.Redis(host='localhost', port=6379)
+r.set('mykey', 'Hello DbSync')
+print(r.get('mykey'))  # b'Hello DbSync'
+```
+</Tab>
+<Tab title="Node.js">
+```javascript
+import { createClient } from 'redis';
+
+const client = createClient({ url: 'redis://localhost:6379' });
+await client.connect();
+
+await client.set('mykey', 'Hello DbSync');
+const value = await client.get('mykey');
+console.log(value); // 'Hello DbSync'
+```
+</Tab>
+</Tabs>
+
+## Quick Benchmark
+
+Verify your installation with a quick benchmark:
+
+```bash
+# Basic benchmark
+redis-benchmark -p 6379 -t set,get -n 100000 -c 50
+
+# High-performance benchmark (matches physical cores)
+redis-benchmark -p 6379 -t set,get -n 2000000 -c 100 -P 32 --threads 8
+```
+
+## Next Steps
+
+- [Commands Reference](/docs/commands) - Learn all supported commands
+- [Architecture](/docs/architecture) - Understand DbSync's internals
+- [Configuration](/docs/configuration) - Tune for your workload
+- [Benchmarks](/docs/benchmarks) - Performance comparisons

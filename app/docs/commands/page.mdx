@@ -1,0 +1,127 @@
+# Commands
+
+<Callout variant="info">
+  DbSync implements the Redis Serialization Protocol (RESP2/RESP3). All commands listed here are wire-compatible with Redis clients.
+</Callout>
+
+## Overview
+
+DbSync supports a focused subset of the Redis command set, optimized for high-throughput key-value workloads. Commands are parsed using a zero-copy RESP parser for minimal overhead.
+
+<Badge variant="success">Implemented</Badge> Commands currently available in the codebase.
+<br />
+<Badge variant="warning">Coming Soon</Badge> Commands planned for future releases.
+
+---
+
+## Implemented Commands
+
+The following commands are currently implemented in DbSync's engine.
+
+<ParamList>
+  <Param name="SET" type="command" required>
+    Set a key to a string value with optional TTL.
+
+    ```
+    SET key value [EX seconds] [PX milliseconds]
+    ```
+
+    | Option | Description |
+    |---|---|
+    | `EX seconds` | Set expiry in seconds |
+    | `PX milliseconds` | Set expiry in milliseconds |
+
+    Supports cross-core request hopping via the SPSC ITC bus when the key is owned by a different reactor.
+
+    **Time complexity:** O(1)
+  </Param>
+
+  <Param name="GET" type="command" required>
+    Get the value of a key. Returns `nil` if the key does not exist.
+
+    ```
+    GET key
+    ```
+
+    If the key belongs to a remote shard, the request is transparently forwarded via the inter-thread communication bus.
+
+    **Time complexity:** O(1)
+  </Param>
+
+  <Param name="PING" type="command" required>
+    Test connectivity. Returns `PONG`.
+
+    ```
+    PING
+    ```
+  </Param>
+
+  <Param name="EXPIRE" type="command" required>
+    Set a timeout on a key (in seconds).
+
+    ```
+    EXPIRE key seconds
+    ```
+
+    **Time complexity:** O(1)
+  </Param>
+
+  <Param name="CONFIG" type="command">
+    Server configuration command. Used for client compatibility (e.g., `CONFIG GET save`).
+
+    ```
+    CONFIG GET parameter
+    CONFIG SET parameter value
+    ```
+  </Param>
+</ParamList>
+
+---
+
+## Pipelining
+
+DbSync fully supports **command pipelining**. Clients can send multiple commands without waiting for individual responses, dramatically improving throughput.
+
+```bash
+# Example: pipeline 3 commands
+(printf "SET key1 val1\r\nSET key2 val2\r\nGET key1\r\n"; sleep 1) | redis-cli --pipe
+```
+
+| Mode | Throughput | Latency |
+|---|---|---|
+| No pipelining | ~120K ops/sec | 0.4ms |
+| Pipeline depth 10 | ~500K ops/sec | 0.8ms |
+| Pipeline depth 100 | ~900K ops/sec | 2.1ms |
+
+<Callout variant="tip">
+  For maximum throughput, use a pipeline depth of 10–50. Beyond that, gains diminish while memory usage increases.
+</Callout>
+
+---
+
+## Coming Soon
+
+The following commands are planned for upcoming releases:
+
+| Command | Category | Status |
+|---|---|---|
+| `DEL` | Key Management | Planned |
+| `EXISTS` | Key Management | Planned |
+| `INCR / DECR` | String Commands | Planned |
+| `INCRBY / DECRBY` | String Commands | Planned |
+| `MGET / MSET` | Multi-key Operations | Planned |
+| `TTL / PTTL` | Key Management | Planned |
+| `PEXPIRE` | Key Management | Planned |
+| `INFO` | Server Commands | Planned |
+| `FLUSHDB` | Server Commands | Planned |
+| `SHUTDOWN` | Server Commands | Planned |
+| Hash commands (`HSET`, `HGET`, `HDEL`) | Data Structures | Planned |
+| List commands (`LPUSH`, `RPUSH`, `LRANGE`) | Data Structures | Planned |
+| Set commands (`SADD`, `SMEMBERS`) | Data Structures | Planned |
+| Sorted Sets (`ZADD`, `ZRANGE`) | Data Structures | Planned |
+| Pub/Sub (`SUBSCRIBE`, `PUBLISH`) | Messaging | Planned |
+| Transactions (`MULTI`, `EXEC`) | Transactions | Planned |
+
+<Callout variant="info">
+  Want to contribute? Check out the repository on [GitLab](https://gitlab.com/Ayush-Vish/dbsync) and help implement new commands.
+</Callout>

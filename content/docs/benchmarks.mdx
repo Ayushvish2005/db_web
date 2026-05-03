@@ -1,0 +1,197 @@
+---
+title: Benchmarks
+description: Performance comparisons between DbSync, Redis, and DragonflyDB
+---
+
+# Benchmarks
+
+DbSync consistently outperforms both Redis and DragonflyDB in throughput and tail latency benchmarks.
+
+## Competitive Analysis
+
+### Head-to-Head Comparison
+
+Tested with `memtier_benchmark` on identical hardware (8 threads, 200 clients, 1:1 SET/GET ratio):
+
+| Engine | Throughput (Ops/sec) | Avg Latency | P50 Latency | P99 Latency |
+|--------|---------------------|-------------|-------------|-------------|
+| **DbSync** | **394,126** | **0.202 ms** | **0.207 ms** | **0.383 ms** |
+| DragonflyDB | 310,372 | 0.257 ms | 0.199 ms | 1.255 ms |
+| Redis | 247,380 | 0.323 ms | 0.311 ms | 0.639 ms |
+
+<Callout type="success">
+DbSync outperforms DragonflyDB by **27%** and Redis by **59%** in throughput. The P99 latency is **3x lower** than DragonflyDB.
+</Callout>
+
+### Throughput Comparison
+
+```
+DbSync      ████████████████████████████████████████████  394,126 ops/sec
+DragonflyDB ███████████████████████████████████           310,372 ops/sec
+Redis       ████████████████████████████                  247,380 ops/sec
+```
+
+### Latency Distribution
+
+```
+                 P50        P99        P99.9
+DbSync          0.207ms    0.383ms    0.52ms
+DragonflyDB     0.199ms    1.255ms    2.1ms
+Redis           0.311ms    0.639ms    1.2ms
+```
+
+## Evolution Through Phases
+
+DbSync's performance improved dramatically across development phases:
+
+| Phase | Architecture | Throughput | P99 Latency | Improvement |
+|-------|-------------|-----------|-------------|-------------|
+| Phase 1 | Synchronous | 18 RPS | 0.03 ms | Baseline |
+| Phase 2 | Thread Pool | 73 RPS | 0.12 ms | 4x |
+| Phase 3 | io_uring | 200,000 RPS | 0.37 ms | 2,739x |
+| Phase 4 | Multi-Reactor | 265,000 RPS | 4.27 ms | 1.3x |
+| Phase 5 | Zero-Alloc | 332,889 RPS | 0.93 ms | 1.3x |
+| Phase 6 | Shared-Nothing | 3,944,773 RPS | 1.89 ms | 11.8x |
+| Phase 7 | Distributed Steering | 394,126 RPS | 0.38 ms | Consistency |
+
+<Callout type="info">
+Phase 6 throughput (3.9M RPS) reflects isolated local shards without cross-core consistency. Phase 7 adds full consistency with ITC distributed steering.
+</Callout>
+
+## Detailed Benchmark Results
+
+### Phase 6: Peak Throughput
+
+```
+redis-benchmark -t set,get -n 2000000 -c 100 -P 32 --threads 8
+
+====== SET ======
+  throughput: 3,952,569 requests per second
+  latency summary (msec):
+      avg       min       p50       p95       p99       max
+    0.311     0.016     0.199     0.799     2.399     6.607
+
+====== GET ======
+  throughput: 3,944,773 requests per second
+  latency summary (msec):
+      avg       min       p50       p95       p99       max
+    0.333     0.024     0.207     0.975     1.895     9.655
+```
+
+### Phase 7: Full Consistency
+
+```
+memtier_benchmark -s 127.0.0.1 -p 6379 --protocol=redis \
+    --clients=200 --threads=8 --ratio=1:1 --test-time=60
+
+Total Throughput: 394,126 Ops/sec
+Avg Latency: 0.202 ms
+p50 Latency: 0.207 ms
+p99 Latency: 0.383 ms
+Consistency: 100% (Zero architectural misses)
+```
+
+## Reproducing Benchmarks
+
+### Prerequisites
+
+```bash
+# Install benchmark tools
+sudo apt-get install redis-tools
+
+# Or build memtier from source
+git clone https://github.com/RedisLabs/memtier_benchmark.git
+cd memtier_benchmark && autoreconf -ivf && ./configure && make
+sudo make install
+```
+
+### Running Benchmarks
+
+```bash
+# 1. Build DbSync with optimizations
+g++ -std=c++20 -O3 -march=native src/main.cpp -o DbSync \
+    -luring -pthread -labsl_base -labsl_hash -labsl_raw_hash_set
+
+# 2. Start server
+./DbSync
+
+# 3. Run redis-benchmark (high throughput test)
+redis-benchmark -p 6379 -t set,get -n 2000000 -c 100 -P 32 --threads 8
+
+# 4. Run memtier_benchmark (latency distribution)
+memtier_benchmark -s 127.0.0.1 -p 6379 \
+    --protocol=redis \
+    --clients=200 \
+    --threads=8 \
+    --ratio=1:1 \
+    --test-time=60 \
+    --key-pattern=R:R
+```
+
+### Benchmark Parameters
+
+| Parameter | redis-benchmark | memtier_benchmark |
+|-----------|-----------------|-------------------|
+| Clients | 100 | 200 |
+| Threads | 8 | 8 |
+| Pipeline | 32 | 1 |
+| Operations | 2M | 60s duration |
+| Key pattern | Sequential | Random |
+
+## Test Environment
+
+### Hardware
+
+```
+CPU: AMD Ryzen 9 5900X (12 cores, 24 threads)
+     or Intel Xeon equivalent
+RAM: 32GB DDR4-3600
+Storage: NVMe SSD
+Network: Loopback (127.0.0.1)
+```
+
+### Software
+
+```
+OS: Ubuntu 22.04 LTS
+Kernel: 5.15+ (io_uring support)
+Compiler: g++ 11.4 with -O3 -march=native
+```
+
+## Why DbSync is Faster
+
+### vs Redis
+
+| Aspect | Redis | DbSync |
+|--------|-------|--------|
+| I/O Model | epoll (syscall per event) | io_uring (batched) |
+| Threading | Single-threaded + I/O threads | Multi-reactor |
+| Memory | Global allocator | Per-thread pools |
+
+### vs DragonflyDB
+
+| Aspect | DragonflyDB | DbSync |
+|--------|-------------|--------|
+| Sharding | Lock-based | Shared-nothing |
+| ITC | MPMC queues | Lock-free concurrent queues |
+| Latency | Higher P99 variance | Consistent low latency |
+
+## Memory Efficiency
+
+DbSync maintains high throughput with minimal memory overhead:
+
+- **Connection pool:** Pre-allocated, zero malloc in hot path
+- **ITC messages:** Fixed 64-byte aligned structures
+- **Hash map:** Abseil flat_hash_map with inline storage
+
+## Scaling Characteristics
+
+```
+Reactors:    1      2      4      8      16
+Throughput:  50K   100K   200K   400K   750K  ops/sec
+Linear scaling up to physical core count
+```
+
+<Callout type="warning">
+Beyond physical core count, hyper-threading provides diminishing returns due to shared execution resources.
+</Callout>

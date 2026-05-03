@@ -1,0 +1,64 @@
+@import "tailwindcss";
+@plugin "@tailwindcss/typography";
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-panel: var(--panel);
+  --color-accent: var(--accent);
+  --color-accent-highlight: var(--accent-highlight);
+  --color-muted: var(--muted);
+  
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+
+  --animate-fade-in: fade-in 0.5s ease-out forwards;
+  --animate-slide-up: slide-up 0.5s ease-out forwards;
+}
+
+:root {
+  /* Obsidian Theme */
+  --background: #000000;
+  --foreground: #ffffff;
+  
+  /* Slate Scale for Borders/Panels */
+  --panel: #0a0a0a;
+  --muted: #888888;
+  
+  /* Accents */
+  --accent: #ffffff;
+  --accent-highlight: #eaeaea;
+}
+
+@layer base {
+  body {
+    background-color: var(--background);
+    color: var(--foreground);
+    @apply antialiased selection:bg-white/20 selection:text-white;
+    /* Subtle mesh gradient background */
+    background-image: 
+      radial-gradient(circle at 50% 0%, rgba(120, 119, 198, 0.1) 0%, transparent 40%),
+      radial-gradient(circle at 100% 0%, rgba(255, 255, 255, 0.05) 0%, transparent 20%);
+  }
+}
+
+@layer utilities {
+  .glass-panel {
+    @apply bg-zinc-950/50 backdrop-blur-md border border-white/10;
+  }
+  
+  .border-subtle {
+    @apply border border-white/10;
+  }
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes slide-up {
+  from { opacity: 0; transform: translateY(20px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+

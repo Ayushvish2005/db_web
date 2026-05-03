@@ -1,0 +1,42 @@
+# Configuration
+
+<Callout variant="info" title="Coming Soon">
+  Detailed configuration documentation is under construction and will be available in an upcoming release.
+</Callout>
+
+## Overview
+
+DbSync is configured via compile-time settings and command-line flags. As the project matures, a full configuration file (`dbsync.conf`) will be supported.
+
+---
+
+## Current Defaults
+
+| Setting | Default Value |
+|---|---|
+| **Port** | `6379` |
+| **Protocol** | RESP (Redis compatible) |
+| **Shards** | Auto-detect (one per physical core) |
+
+---
+
+## Running the Server
+
+```bash
+# Compile with maximum optimization
+g++ -std=c++20 -O3 main.cpp -o DbSync -luring -pthread
+
+# Run with defaults
+./DbSync
+```
+
+---
+
+## Full Documentation Coming Soon
+
+Detailed configuration options including network settings, engine tuning, persistence (AOF/RDB), memory limits, eviction policies, and logging will be documented in a future update.
+
+In the meantime, check out:
+
+- [Commands](/docs/commands) — See the currently implemented commands
+- [Benchmarks](/docs/benchmarks) — Performance data and comparisons

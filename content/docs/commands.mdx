@@ -1,0 +1,231 @@
+---
+title: Commands
+description: Complete reference for all DbSync supported commands
+---
+
+# Commands Reference
+
+DbSync implements the **RESP (Redis Serialization Protocol)** and is compatible with Redis clients. Below are all supported commands.
+
+## String Commands
+
+### SET
+
+Set a key to hold a string value.
+
+```bash
+SET key value [EX seconds | PX milliseconds]
+```
+
+**Arguments:**
+| Argument | Type | Description |
+|----------|------|-------------|
+| `key` | string | The key name |
+| `value` | string | The value to store |
+| `EX seconds` | integer | Set expiry in seconds |
+| `PX milliseconds` | integer | Set expiry in milliseconds |
+
+**Examples:**
+
+```bash
+# Basic set
+SET mykey "Hello World"
+OK
+
+# Set with 60 second TTL
+SET session:123 "user_data" EX 60
+OK
+
+# Set with 5000 millisecond TTL
+SET cache:item "cached_value" PX 5000
+OK
+```
+
+**Return Value:** `OK` on success
+
+---
+
+### GET
+
+Get the value of a key.
+
+```bash
+GET key
+```
+
+**Arguments:**
+| Argument | Type | Description |
+|----------|------|-------------|
+| `key` | string | The key to retrieve |
+
+**Examples:**
+
+```bash
+SET greeting "Hello"
+OK
+
+GET greeting
+"Hello"
+
+GET nonexistent
+(nil)
+```
+
+**Return Value:** The value of the key, or `nil` if the key does not exist.
+
+---
+
+### DEL
+
+Delete one or more keys.
+
+```bash
+DEL key [key ...]
+```
+
+**Arguments:**
+| Argument | Type | Description |
+|----------|------|-------------|
+| `key` | string | One or more keys to delete |
+
+**Examples:**
+
+```bash
+SET key1 "value1"
+SET key2 "value2"
+DEL key1 key2
+(integer) 2
+
+DEL nonexistent
+(integer) 0
+```
+
+**Return Value:** The number of keys that were deleted.
+
+---
+
+## Server Commands
+
+### PING
+
+Test server connectivity.
+
+```bash
+PING [message]
+```
+
+**Examples:**
+
+```bash
+PING
+PONG
+
+PING "Hello"
+"Hello"
+```
+
+**Return Value:** `PONG` or the provided message.
+
+---
+
+### CONFIG
+
+Get or set server configuration (limited support).
+
+```bash
+CONFIG GET parameter
+CONFIG SET parameter value
+```
+
+**Examples:**
+
+```bash
+CONFIG GET maxclients
+1) "maxclients"
+2) "10000"
+```
+
+---
+
+## Command Pipelining
+
+DbSync fully supports Redis command pipelining for maximum throughput:
+
+```bash
+# Using redis-cli
+(echo -en "SET key1 value1\r\nSET key2 value2\r\nGET key1\r\n"; sleep 0.1) | nc localhost 6379
+```
+
+```python
+# Python example with pipelining
+import redis
+
+r = redis.Redis()
+pipe = r.pipeline()
+
+for i in range(1000):
+    pipe.set(f'key:{i}', f'value:{i}')
+
+pipe.execute()  # All commands sent in one batch
+```
+
+## Key Sharding
+
+Keys are automatically distributed across reactor threads using **FNV-1a hashing**:
+
+```
+Key: "user:123"  →  Hash: 0x7a3f...  →  Shard: 45  →  Reactor: 0
+Key: "user:456"  →  Hash: 0x2b1c...  →  Shard: 892 →  Reactor: 1
+```
+
+<Callout type="info">
+Key ownership is transparent to clients. Requests for remote keys are automatically forwarded via the ITC bus.
+</Callout>
+
+## TTL Behavior
+
+Keys with expiration are automatically cleaned up:
+
+- **Lazy expiration:** Expired keys are deleted on access
+- **Active expiration:** Background janitor samples and cleans expired keys
+
+```bash
+SET temp "expires soon" EX 5
+OK
+
+# After 5 seconds...
+GET temp
+(nil)
+```
+
+## Error Responses
+
+| Error | Description |
+|-------|-------------|
+| `-ERR unknown command` | Command not recognized |
+| `-ERR wrong number of arguments` | Missing required arguments |
+| `-ERR invalid expire time` | Invalid TTL value |
+
+## RESP Protocol Format
+
+DbSync uses the RESP (Redis Serialization Protocol) format:
+
+```
+# Simple Strings
++OK\r\n
+
+# Errors
+-ERR message\r\n
+
+# Integers
+:1000\r\n
+
+# Bulk Strings
+$5\r\nhello\r\n
+
+# Null Bulk String
+$-1\r\n
+
+# Arrays
+*2\r\n$3\r\nfoo\r\n$3\r\nbar\r\n
+```

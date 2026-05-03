@@ -1,0 +1,234 @@
+---
+title: Configuration
+description: Configure DbSync for optimal performance in your environment
+---
+
+# Configuration
+
+DbSync is designed for performance out of the box with sensible defaults. This guide covers tuning options for different deployment scenarios.
+
+## Build-Time Configuration
+
+Configuration is primarily controlled through constants in the header files. Rebuild after making changes.
+
+### Core Settings
+
+Located in `include/connection.hpp`:
+
+```cpp
+// Server port
+constexpr int PORT = 6379;
+
+// io_uring queue depth (pending operations)
+constexpr int QUEUE_DEPTH = 4096;
+
+// Max connections per reactor thread
+constexpr int MAX_CONN_PER_THREAD = 4096;
+```
+
+### Engine Settings
+
+Located in `include/dbsync_engine.hpp`:
+
+```cpp
+// Shards per reactor (adjust based on key cardinality)
+DbSyncEngine(512, reactor_id, num_reactors);
+```
+
+### ITC Message Limits
+
+Located in `include/itc_queue.hpp`:
+
+```cpp
+struct ITCMessage {
+    static constexpr size_t MAX_KEY_SIZE = 128;
+    static constexpr size_t MAX_VALUE_SIZE = 384;
+};
+```
+
+<Callout type="warning">
+Keys larger than 128 bytes or values larger than 384 bytes will be truncated during ITC forwarding. Increase these limits if needed.
+</Callout>
+
+## Runtime Configuration
+
+### Reactor Count
+
+DbSync automatically detects physical cores. Override in `src/main.cpp`:
+
+```cpp
+// Automatic detection
+int num_physical_cores = std::thread::hardware_concurrency() / 2;
+
+// Or set manually
+g_num_reactors = 8;
+```
+
+### Physical Core Affinity
+
+By default, reactors are pinned to even-numbered cores (physical cores, skipping hyper-threads):
+
+```cpp
+// Reactor 0 → Core 0
+// Reactor 1 → Core 2
+// Reactor 2 → Core 4
+int physical_core_id = reactor_id * 2;
+```
+
+## System Tuning
+
+### Linux Kernel Parameters
+
+For maximum performance, tune these sysctl values:
+
+```bash
+# /etc/sysctl.conf
+
+# Increase max connections
+net.core.somaxconn = 65535
+net.core.netdev_max_backlog = 65535
+
+# TCP optimizations
+net.ipv4.tcp_max_syn_backlog = 65535
+net.ipv4.tcp_fin_timeout = 10
+net.ipv4.tcp_tw_reuse = 1
+
+# Memory
+net.core.rmem_max = 16777216
+net.core.wmem_max = 16777216
+
+# Apply changes
+sudo sysctl -p
+```
+
+### File Descriptor Limits
+
+```bash
+# /etc/security/limits.conf
+*  soft  nofile  1000000
+*  hard  nofile  1000000
+
+# Verify
+ulimit -n
+```
+
+### CPU Frequency Scaling
+
+Disable dynamic frequency scaling for consistent latency:
+
+```bash
+# Set performance governor
+for cpu in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+    echo performance | sudo tee $cpu
+done
+```
+
+### Transparent Huge Pages
+
+Consider disabling THP for more predictable latencies:
+
+```bash
+echo never | sudo tee /sys/kernel/mm/transparent_hugepage/enabled
+echo never | sudo tee /sys/kernel/mm/transparent_hugepage/defrag
+```
+
+## Persistence Configuration
+
+### AOF Files
+
+Each reactor maintains its own AOF file:
+
+```
+appendonly_0.aof
+appendonly_1.aof
+...
+```
+
+**Disable persistence** by modifying `include/dbsync_engine.hpp`:
+
+```cpp
+// Comment out AOF initialization
+// aof_fd = open(file_name.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+```
+
+### AOF Recovery
+
+On startup, DbSync automatically recovers from AOF files:
+
+```
+[Reactor 0] Recovered 15234 commands from appendonly_0.aof
+[Reactor 1] Recovered 15891 commands from appendonly_1.aof
+```
+
+## Deployment Profiles
+
+### High-Throughput (Default)
+
+Optimized for maximum operations per second:
+
+```cpp
+constexpr int QUEUE_DEPTH = 4096;
+constexpr int MAX_CONN_PER_THREAD = 4096;
+// Shards per reactor: 512
+```
+
+### Low-Latency
+
+Optimized for P99 latency:
+
+```cpp
+constexpr int QUEUE_DEPTH = 256;
+constexpr int MAX_CONN_PER_THREAD = 1024;
+// Shards per reactor: 128
+// Fewer shards = better cache utilization
+```
+
+### Memory-Constrained
+
+For limited RAM environments:
+
+```cpp
+constexpr int MAX_CONN_PER_THREAD = 512;
+
+struct ITCMessage {
+    static constexpr size_t MAX_KEY_SIZE = 64;
+    static constexpr size_t MAX_VALUE_SIZE = 128;
+};
+```
+
+## Compilation Flags
+
+### Performance Build (Recommended)
+
+```bash
+g++ -std=c++20 -O3 -march=native -flto \
+    src/main.cpp -o DbSync \
+    -luring -pthread -labsl_base -labsl_hash -labsl_raw_hash_set
+```
+
+### Debug Build
+
+```bash
+g++ -std=c++20 -O0 -g -DDEBUG \
+    src/main.cpp -o DbSync \
+    -luring -pthread -labsl_base -labsl_hash -labsl_raw_hash_set
+```
+
+### Profiling Build
+
+```bash
+g++ -std=c++20 -O2 -g -fno-omit-frame-pointer \
+    src/main.cpp -o DbSync \
+    -luring -pthread -labsl_base -labsl_hash -labsl_raw_hash_set
+```
+
+## Environment Variables
+
+Currently DbSync does not use environment variables. Future versions may support:
+
+```bash
+DBSYNC_PORT=6379
+DBSYNC_REACTORS=8
+DBSYNC_AOF_ENABLED=true
+DBSYNC_LOG_LEVEL=info
+```
